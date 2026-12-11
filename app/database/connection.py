@@ -5,6 +5,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+from app.database.models import Base
 
 
 def create_database_engine(database_url: str) -> Engine:
@@ -27,5 +28,6 @@ def get_db() -> Generator[Session, None, None]:
 
 def init_db(database_engine: Engine | None = None) -> None:
     selected_engine = database_engine or engine
+    Base.metadata.create_all(bind=selected_engine)
     with selected_engine.connect() as connection:
         connection.execute(text("SELECT 1"))

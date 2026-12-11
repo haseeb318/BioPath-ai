@@ -1,6 +1,6 @@
 # BioPath
 
-BioPath is the foundation for an AI-powered adaptive biology learning platform. This phase provides a runnable API, a minimal Streamlit landing page, and a reusable SQLite connection. AI learning workflows are intentionally not included yet.
+BioPath is an AI-powered adaptive biology learning platform. The current foundation includes a FastAPI backend, a Streamlit interface, SQLite persistence, and Gemini-powered chapter-outline extraction. Curriculum planning and teaching workflows are not included yet.
 
 ## Technology stack
 
@@ -13,6 +13,8 @@ BioPath is the foundation for an AI-powered adaptive biology learning platform. 
 - pytest
 
 Tavily and LangSmith configuration variables are reserved for later phases; neither service is required to run this foundation.
+
+Chapter outline extraction accepts JPG, PNG, and WEBP images up to 10 MB. It uses `GEMINI_API_KEY` only when an image is submitted. Confirmed outlines are saved as structured JSON in SQLite; original image files are not retained.
 
 ## Prerequisites
 
@@ -62,7 +64,7 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-The API and frontend start without API keys. `GEMINI_API_KEY` is checked only when the Gemini model factory is used. `GEMINI_MODEL` optionally selects the model and defaults to `gemini-2.5-flash`. The database defaults to `sqlite:///./biopath.db`.
+The API and frontend start without API keys. Set `GEMINI_API_KEY` to use image extraction; `GEMINI_MODEL` optionally selects the model and defaults to `gemini-2.5-flash`. The database defaults to `sqlite:///./biopath.db`.
 
 ## Run FastAPI
 
@@ -72,7 +74,13 @@ From the project root, with `.venv` activated:
 python -m uvicorn app.main:app --reload
 ```
 
-The API is available at <http://localhost:8000>, health at <http://localhost:8000/health>, and interactive Swagger documentation at <http://localhost:8000/docs>. Startup verifies the configured database connection.
+The API is available at <http://localhost:8000>, health at <http://localhost:8000/health>, and interactive Swagger documentation at <http://localhost:8000/docs>. Startup verifies the configured database connection and creates the outline table if needed.
+
+Chapter-outline endpoints:
+
+- `POST /api/v1/outline/extract` — multipart field `file`; returns a validated extraction.
+- `POST /api/v1/outline/confirm` — saves the reviewed outline from a JSON body.
+- `GET /api/v1/outline/{outline_id}` — retrieves a confirmed outline.
 
 ## Run Streamlit
 
