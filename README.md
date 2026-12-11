@@ -64,7 +64,7 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-The API and frontend start without API keys. Set `GEMINI_API_KEY` to use image extraction; `GEMINI_MODEL` optionally selects the model and defaults to `gemini-2.5-flash`. The database defaults to `sqlite:///./biopath.db`.
+The API and frontend start without API keys. Set `GEMINI_API_KEY` to use image extraction. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`, with `GEMINI_FALLBACK_MODEL` defaulting to `gemini-3.6-flash`. Temporary unavailable responses are retried after 2, 4, and 8 seconds before trying the fallback model. The database defaults to `sqlite:///./biopath.db`.
 
 ## Run FastAPI
 

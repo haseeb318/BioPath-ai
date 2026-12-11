@@ -7,9 +7,10 @@ from pydantic import ValidationError
 from sqlalchemy.orm import sessionmaker
 
 from app.api import outline_routes
+from app.core.config import get_settings
 from app.database.connection import create_database_engine, get_db, init_db
 from app.main import app
-from app.schemas.outline import ChapterOutline
+from app.schemas.outline import ChapterOutline, OutlineExtractionResponse
 from app.services.image_processing import (
     MAX_IMAGE_DIMENSION,
     MAX_UPLOAD_BYTES,
@@ -17,7 +18,10 @@ from app.services.image_processing import (
     process_uploaded_image,
 )
 from app.services.outline_extraction import (
+    GeminiConfigurationError,
     GeminiRateLimitError,
+    GeminiRequestError,
+    GeminiUnavailableError,
     InvalidExtractionOutputError,
     MissingGeminiKeyError,
     NoReadableTopicsError,
@@ -133,6 +137,16 @@ def test_schema_rejects_out_of_range_confidence() -> None:
         ChapterOutline(topics=[{"title": "Cells", "confidence": 1.5}])
 
 
+def test_current_gemini_model_defaults(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODEL", raising=False)
+
+    settings = get_settings()
+
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
+    assert settings.gemini_fallback_model == "gemini-3.6-flash"
+
+
 def test_extraction_response_parsing_validates_and_rejects_empty_results() -> None:
     result = parse_outline_output(
         {
@@ -154,23 +168,48 @@ def test_gemini_model_is_called_lazily_with_image_and_returns_validated_outline(
 
     class FakeModel:
         def with_structured_output(self, schema):
-            assert schema is ChapterOutline
+            assert schema is OutlineExtractionResponse
             return self
 
         def invoke(self, messages):
             image_block = messages[1].content[1]
             assert image_block["type"] == "image_url"
             assert image_block["image_url"]["url"].startswith("data:image/png;base64,")
-            return {
-                "chapter_title": "Cell Biology",
-                "topics": [{"title": "Cell structure", "subtopics": ["Nucleus"]}],
-            }
+            return OutlineExtractionResponse(
+                chapter_title="Cell Biology",
+                subject="Biology",
+                topics=[
+                    {
+                        "title": "Cell structure",
+                        "subtopics": ["Nucleus"],
+                        "section_number": "1.1",
+                        "needs_review": False,
+                    }
+                ],
+                unreadable_text=[],
+                extraction_notes=[],
+            )
 
-    monkeypatch.setattr(extraction, "get_gemini_chat_model", lambda: FakeModel())
+    monkeypatch.setattr(
+        extraction,
+        "get_gemini_chat_model_candidates",
+        lambda: (("gemini-3.5-flash-lite", FakeModel()),),
+    )
     outline = extract_outline(PreparedImage(data=b"image bytes", mime_type="image/png"))
 
     assert outline.chapter_title == "Cell Biology"
     assert outline.topics[0].title == "Cell structure"
+    assert outline.topics[0].confidence is None
+
+
+def test_gemini_output_schema_avoids_provider_constraint_limits() -> None:
+    schema = OutlineExtractionResponse.model_json_schema()
+    schema_text = str(schema)
+
+    assert "maxItems" not in schema_text
+    assert "maxLength" not in schema_text
+    assert "minimum" not in schema_text
+    assert "maximum" not in schema_text
 
 
 def test_gemini_errors_are_mapped_without_exposing_provider_details(monkeypatch) -> None:
@@ -178,7 +217,7 @@ def test_gemini_errors_are_mapped_without_exposing_provider_details(monkeypatch)
 
     monkeypatch.setattr(
         extraction,
-        "get_gemini_chat_model",
+        "get_gemini_chat_model_candidates",
         lambda: (_ for _ in ()).throw(RuntimeError("missing key")),
     )
     with pytest.raises(MissingGeminiKeyError):
@@ -194,9 +233,139 @@ def test_gemini_errors_are_mapped_without_exposing_provider_details(monkeypatch)
 
             raise ResourceExhausted("private provider response")
 
-    monkeypatch.setattr(extraction, "get_gemini_chat_model", lambda: FakeModel())
+    monkeypatch.setattr(
+        extraction,
+        "get_gemini_chat_model_candidates",
+        lambda: (("gemini-3.5-flash-lite", FakeModel()),),
+    )
     with pytest.raises(GeminiRateLimitError):
         extract_outline(PreparedImage(data=b"image", mime_type="image/png"))
+
+
+def test_unavailable_primary_retries_then_uses_fallback(monkeypatch) -> None:
+    import app.services.outline_extraction as extraction
+
+    delays = []
+    primary_attempts = []
+
+    class ServiceUnavailable(Exception):
+        status_code = 503
+
+    class PrimaryModel:
+        def with_structured_output(self, _schema):
+            return self
+
+        def invoke(self, _messages):
+            primary_attempts.append(True)
+            raise ServiceUnavailable("temporarily unavailable")
+
+    class FallbackModel:
+        def with_structured_output(self, _schema):
+            return self
+
+        def invoke(self, _messages):
+            return {
+                "chapter_title": "Cell Biology",
+                "topics": [{"title": "Cells", "subtopics": []}],
+            }
+
+    monkeypatch.setattr(
+        extraction,
+        "get_gemini_chat_model_candidates",
+        lambda: (
+            ("gemini-3.5-flash-lite", PrimaryModel()),
+            ("gemini-3.6-flash", FallbackModel()),
+        ),
+    )
+    monkeypatch.setattr(extraction.time, "sleep", delays.append)
+
+    result = extract_outline(PreparedImage(data=b"image", mime_type="image/png"))
+
+    assert result.chapter_title == "Cell Biology"
+    assert len(primary_attempts) == 4
+    assert delays == [2, 4, 8]
+
+
+def test_missing_primary_model_tries_fallback_without_retries(monkeypatch) -> None:
+    import app.services.outline_extraction as extraction
+
+    delays = []
+
+    class GoogleModelNotFoundError(Exception):
+        pass
+
+    class PrimaryModel:
+        def with_structured_output(self, _schema):
+            return self
+
+        def invoke(self, _messages):
+            raise GoogleModelNotFoundError("model not found")
+
+    class FallbackModel:
+        def with_structured_output(self, _schema):
+            return self
+
+        def invoke(self, _messages):
+            return {"topics": [{"title": "Cell structure"}]}
+
+    monkeypatch.setattr(
+        extraction,
+        "get_gemini_chat_model_candidates",
+        lambda: (
+            ("gemini-3.5-flash-lite", PrimaryModel()),
+            ("gemini-3.6-flash", FallbackModel()),
+        ),
+    )
+    monkeypatch.setattr(extraction.time, "sleep", delays.append)
+
+    result = extract_outline(PreparedImage(data=b"image", mime_type="image/png"))
+
+    assert result.topics[0].title == "Cell structure"
+    assert delays == []
+
+
+@pytest.mark.parametrize(
+    ("provider_status", "expected_error"),
+    [
+        (400, GeminiRequestError),
+        (401, GeminiConfigurationError),
+        (403, GeminiConfigurationError),
+        (404, GeminiConfigurationError),
+        (503, GeminiUnavailableError),
+    ],
+)
+def test_provider_status_maps_to_actionable_safe_error(provider_status, expected_error) -> None:
+    from app.services.outline_extraction import _describe_provider_error
+
+    error = Exception("provider detail must not be sent to the client")
+    error.status_code = provider_status
+
+    mapped = _describe_provider_error(error)
+
+    assert isinstance(mapped, expected_error)
+    assert "provider detail" not in str(mapped)
+
+
+def test_provider_diagnostic_extracts_status_and_redacts_secrets() -> None:
+    from app.services.outline_extraction import _provider_status_code, _safe_error_message
+
+    api_key = "AIza" + "A" * 35
+    image_data = "A" * 220
+
+    class GoogleInvalidRequestError(Exception):
+        pass
+
+    error = GoogleInvalidRequestError(
+        f"Error calling model (INVALID_ARGUMENT): bad schema; key={api_key}; "
+        f"Bearer secret-token data:image/png;base64,{image_data}"
+    )
+
+    assert _provider_status_code(error) == 400
+    safe_message = _safe_error_message(error)
+    assert "bad schema" in safe_message
+    assert api_key not in safe_message
+    assert image_data not in safe_message
+    assert "secret-token" not in safe_message
 
 
 def test_confirmed_edited_outline_persists_and_can_be_retrieved(client) -> None:

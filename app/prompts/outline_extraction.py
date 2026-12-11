@@ -8,11 +8,10 @@ Do not teach, explain, infer missing biology concepts, or add content that is
 not visible. Never complete an obscured or cut-off phrase from context.
 
 If text cannot be read, describe only its visible fragment in unreadable_text
-and set needs_review on the affected topic. Use null for a chapter title or
-subject that cannot be identified; do not invent one. Return no topics when
-none are readable. Set confidence to null unless a rough visual clarity
-estimate is useful; it is not a calibrated probability. Include concise
-extraction_notes only for relevant image or interpretation limitations.
+and set needs_review on the affected topic. Do not invent a chapter title,
+subject, or section number. Use an empty string when one cannot be identified.
+Return no topics when none are readable. Include concise extraction_notes only
+for relevant image or interpretation limitations.
 
-Return only data matching the requested ChapterOutline schema.
+Return only data matching the requested outline extraction schema.
 """

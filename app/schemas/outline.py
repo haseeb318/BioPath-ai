@@ -24,6 +24,21 @@ class Topic(BaseModel):
         return cleaned
 
 
+class OutlineExtractionTopic(BaseModel):
+    title: str
+    subtopics: list[str]
+    section_number: str
+    needs_review: bool
+
+
+class OutlineExtractionResponse(BaseModel):
+    chapter_title: str
+    subject: str
+    topics: list[OutlineExtractionTopic]
+    unreadable_text: list[str]
+    extraction_notes: list[str]
+
+
 class ChapterOutline(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
