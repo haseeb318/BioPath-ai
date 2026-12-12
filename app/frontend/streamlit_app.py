@@ -62,8 +62,10 @@ if uploaded_image is not None:
                             topic["_ui_id"] = uuid.uuid4().hex
                         st.session_state["outline_draft"] = draft
                         st.session_state["saved_outline_id"] = None
-                except (httpx.RequestError, ValueError):
+                except httpx.RequestError:
                     st.error("Could not reach the BioPath API. Check that the backend is running.")
+                except ValueError:
+                    st.error("The BioPath API returned an invalid response. Please try again.")
 
 draft = st.session_state.get("outline_draft")
 if draft:
@@ -181,5 +183,163 @@ if draft:
                 result = response.json()
                 st.session_state["saved_outline_id"] = result["id"]
                 st.success(f"Confirmed outline saved (ID {result['id']}).")
-        except (httpx.RequestError, ValueError):
+        except httpx.RequestError:
             st.error("Could not reach the BioPath API. Check that the backend is running.")
+        except ValueError:
+            st.error("The BioPath API returned an invalid response. Please try again.")
+
+st.divider()
+st.header("Learning Resources")
+st.write(
+    "Find and review educational resources for a confirmed outline's generated curriculum."
+)
+default_curriculum_id = int(st.session_state.get("saved_outline_id") or 0)
+curriculum_id = st.number_input(
+    "Confirmed curriculum ID",
+    min_value=0,
+    step=1,
+    value=default_curriculum_id,
+    help="Phase 3 stores the curriculum with its confirmed outline; use that outline ID here.",
+)
+
+resource_action_col, curriculum_action_col = st.columns(2)
+with curriculum_action_col:
+    if st.button("Generate curriculum", disabled=curriculum_id == 0):
+        with st.spinner("Generating the prerequisite-aware curriculum..."):
+            try:
+                response = httpx.post(
+                    f"{API_URL}/api/v1/outline/curriculum/{int(curriculum_id)}",
+                    timeout=180,
+                )
+                if response.is_error:
+                    st.error(response.json().get("detail", "Could not generate the curriculum."))
+                else:
+                    st.success("Curriculum generated. You can now research resources.")
+            except httpx.RequestError:
+                st.error("Could not reach the BioPath API. Check that the backend is running.")
+            except ValueError:
+                st.error("The BioPath API returned an invalid response. Please try again.")
+
+with resource_action_col:
+    if st.button("Research Learning Resources", type="primary", disabled=curriculum_id == 0):
+        with st.spinner("Searching, verifying, and evaluating resources for each topic..."):
+            try:
+                response = httpx.post(
+                    f"{API_URL}/api/v1/resources/research/{int(curriculum_id)}",
+                    timeout=300,
+                )
+                if response.is_error:
+                    st.error(response.json().get("detail", "Resource research failed."))
+                else:
+                    st.session_state["resource_results"] = response.json()
+                    st.session_state["resource_results_id"] = int(curriculum_id)
+            except httpx.RequestError:
+                st.error("Could not reach the BioPath API. Check that the backend is running.")
+            except ValueError:
+                st.error("The BioPath API returned an invalid response. Please try again.")
+
+if st.button("Refresh Learning Resources", disabled=curriculum_id == 0):
+    with st.spinner("Refreshing searches and evaluations..."):
+        try:
+            response = httpx.post(
+                f"{API_URL}/api/v1/resources/refresh/{int(curriculum_id)}",
+                timeout=300,
+            )
+            if response.is_error:
+                st.error(response.json().get("detail", "Resource refresh failed."))
+            else:
+                st.session_state["resource_results"] = response.json()
+                st.session_state["resource_results_id"] = int(curriculum_id)
+        except httpx.RequestError:
+            st.error("Could not reach the BioPath API. Check that the backend is running.")
+        except ValueError:
+            st.error("The BioPath API returned an invalid response. Please try again.")
+
+if st.button("Load saved resources", disabled=curriculum_id == 0):
+    try:
+        response = httpx.get(
+            f"{API_URL}/api/v1/resources/curriculum/{int(curriculum_id)}",
+            timeout=30,
+        )
+        if response.is_error:
+            st.error(response.json().get("detail", "Could not load saved resources."))
+        else:
+            st.session_state["resource_results"] = response.json()
+            st.session_state["resource_results_id"] = int(curriculum_id)
+    except httpx.RequestError:
+        st.error("Could not reach the BioPath API. Check that the backend is running.")
+    except ValueError:
+        st.error("The BioPath API returned an invalid response. Please try again.")
+
+resource_results = st.session_state.get("resource_results")
+if resource_results and st.session_state.get("resource_results_id") == int(curriculum_id):
+    if resource_results.get("chapter_title"):
+        st.subheader(resource_results["chapter_title"])
+    for topic_result in resource_results.get("topics", []):
+        with st.expander(
+            f"{topic_result['topic_title']} — {topic_result['research_status']}",
+            expanded=True,
+        ):
+            if topic_result.get("error"):
+                st.warning(topic_result["error"])
+            if not topic_result.get("resources"):
+                st.info("No resources met the recommendation criteria for this topic.")
+
+            for resource in topic_result.get("resources", []):
+                st.markdown(f"**{resource['title']}**")
+                st.write(resource.get("description") or "No search preview available.")
+                st.caption("Description above is a search preview, not verified page text.")
+                st.link_button(
+                    f"Open resource ({resource['domain']})",
+                    resource.get("final_url") or resource["url"],
+                )
+                st.caption(
+                    f"Difficulty: {resource['difficulty']} · "
+                    f"Type: {resource['resource_type']} · "
+                    f"Relevance estimate: {resource['relevance_score']}/100"
+                )
+                st.caption(
+                    f"URL: {resource['verification_status']} · "
+                    f"Source signal: {resource['source_trust_level']} · "
+                    f"Evaluation: {resource['evaluation_status']}"
+                )
+                if resource.get("verification_note"):
+                    st.caption(resource["verification_note"])
+                if resource.get("topic_coverage"):
+                    st.write("Topics covered: " + ", ".join(resource["topic_coverage"]))
+                if resource.get("scientific_accuracy_indicators"):
+                    st.write(
+                        "Observed sourcing signals (not fact-checked): "
+                        + "; ".join(resource["scientific_accuracy_indicators"])
+                    )
+                if resource.get("evaluation_explanation"):
+                    st.write("Why selected: " + resource["evaluation_explanation"])
+                if resource.get("evaluation_notes"):
+                    for note in resource["evaluation_notes"]:
+                        st.caption(note)
+                st.caption(
+                    "Gemini's relevance and quality assessment is an estimate, not "
+                    "independent scientific fact-checking."
+                )
+
+            for resource in topic_result.get("unverified_resources", []):
+                with st.expander(
+                    f"Not fully verified: {resource['title']} "
+                    f"({resource['verification_status']})"
+                ):
+                    st.write(resource.get("description") or "No search preview available.")
+                    st.caption("Search preview only; page content was not fully evaluated.")
+                    st.caption(
+                        f"Domain: {resource['domain'] or 'unknown'} · "
+                        f"Source signal: {resource['source_trust_level']} · "
+                        f"Evaluation: {resource['evaluation_status']}"
+                    )
+                    if resource.get("verification_note"):
+                        st.caption(resource["verification_note"])
+                    if resource.get("final_url") or resource.get("url"):
+                        st.link_button(
+                            "Open candidate page",
+                            resource.get("final_url") or resource["url"],
+                        )
+                    for note in resource.get("evaluation_notes", []):
+                        st.caption(note)

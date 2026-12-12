@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.outline_routes import router as outline_router
+from app.api.resource_routes import router as resource_router
 from app.api.routes import router
 from app.database.connection import init_db
 
@@ -35,3 +36,4 @@ app.add_middleware(
 
 app.include_router(router)
 app.include_router(outline_router)
+app.include_router(resource_router)
