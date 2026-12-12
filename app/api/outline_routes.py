@@ -15,6 +15,9 @@ from app.services.image_processing import (
     process_uploaded_image,
 )
 from app.services.outline_extraction import OutlineExtractionError, extract_outline
+from app.agents.curriculum_graph import order_topics_node
+from app.schemas.curriculum import CurriculumPlan
+from app.agents.curriculum import CurriculumValidationError
 
 router = APIRouter(prefix="/api/v1/outline", tags=["chapter outline"])
 
@@ -26,6 +29,8 @@ class SavedOutlineResponse(BaseModel):
     outline: ChapterOutline
     confirmed: bool
     created_at: datetime
+    curriculum: CurriculumPlan | None = None
+    ordered_topics: list[str] = []
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -83,6 +88,54 @@ def confirm_chapter_outline(
     )
 
 
+@router.post("/curriculum/{outline_id}", response_model=SavedOutlineResponse)
+def create_confirmed_outline_curriculum(
+    outline_id: int,
+    db: Annotated[Session, Depends(get_db)],
+) -> SavedOutlineResponse:
+    record = db.scalar(
+        select(SavedChapterOutline).where(
+            SavedChapterOutline.id == outline_id,
+            SavedChapterOutline.confirmed.is_(True),
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Confirmed outline not found.")
+
+    outline = ChapterOutline.model_validate(record.outline_data)
+    try:
+        result = order_topics_node({"topics": outline.topics})
+    except CurriculumValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    stored_data = dict(record.outline_data)
+    stored_data["curriculum"] = result["curriculum"]
+    stored_data["ordered_topics"] = result["ordered_topics"]
+    record.outline_data = stored_data
+    try:
+        db.commit()
+        db.refresh(record)
+    except Exception as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="The curriculum could not be saved. Please try again.",
+        ) from error
+
+    return SavedOutlineResponse(
+        id=record.id,
+        chapter_title=record.chapter_title,
+        subject=record.subject,
+        outline=outline,
+        confirmed=record.confirmed,
+        created_at=record.created_at,
+        curriculum=CurriculumPlan.model_validate(result["curriculum"]),
+        ordered_topics=result["ordered_topics"],
+    )
+
+
 @router.get("/{outline_id}", response_model=SavedOutlineResponse)
 def get_confirmed_outline(
     outline_id: int,
@@ -96,6 +149,8 @@ def get_confirmed_outline(
     )
     if record is None:
         raise HTTPException(status_code=404, detail="Confirmed outline not found.")
+    curriculum_data = record.outline_data.get("curriculum")
+    ordered_topics = record.outline_data.get("ordered_topics", [])
     return SavedOutlineResponse(
         id=record.id,
         chapter_title=record.chapter_title,
@@ -103,4 +158,10 @@ def get_confirmed_outline(
         outline=ChapterOutline.model_validate(record.outline_data),
         confirmed=record.confirmed,
         created_at=record.created_at,
+        curriculum=(
+            CurriculumPlan.model_validate(curriculum_data)
+            if curriculum_data
+            else None
+        ),
+        ordered_topics=ordered_topics,
     )

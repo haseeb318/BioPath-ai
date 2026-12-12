@@ -80,6 +80,7 @@ Chapter-outline endpoints:
 
 - `POST /api/v1/outline/extract` — multipart field `file`; returns a validated extraction.
 - `POST /api/v1/outline/confirm` — saves the reviewed outline from a JSON body.
+- `POST /api/v1/outline/curriculum/{outline_id}` — generates and saves the validated, dependency-aware curriculum for a confirmed outline.
 - `GET /api/v1/outline/{outline_id}` — retrieves a confirmed outline.
 
 ## Run Streamlit
